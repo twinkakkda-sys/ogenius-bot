@@ -350,6 +350,7 @@ def main_kb():
         [InlineKeyboardButton(text="📚 Обучение", callback_data="learn"),
          InlineKeyboardButton(text="✍️ Практика", callback_data="practice")],
         [InlineKeyboardButton(text="🧩 Разбор заданий", callback_data="tasks")],
+        [InlineKeyboardButton(text="📝 Пробные варианты ОГЭ", callback_data="exams")],
         [InlineKeyboardButton(text="📝 Изложение и сочинение", callback_data="writing"),
          InlineKeyboardButton(text="📊 Мой прогресс", callback_data="stats")],
         [InlineKeyboardButton(text="🧠 Банк ошибок", callback_data="mistakes")],
@@ -635,6 +636,76 @@ async def bank_stop(call: CallbackQuery):
     await call.answer()
 
 @dp.callback_query(F.data=="mistakes")
+@dp.callback_query(F.data == "exams")
+async def exams(call: CallbackQuery):
+    await call.message.edit_text("📝 <b>Пробные варианты ОГЭ</b>\n\nЭкзаменационный режим включает 11 вопросов по заданиям №2–12. Ответы и подсказки не показываются до завершения. В конце — результат и подробный разбор.\n\nЗадания №1 (изложение) и №13 (сочинение) выполняются отдельно в разделе «Изложение и сочинение». Это тренировочные варианты OGENIUS, не официальные варианты ФИПИ.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="▶️ Пробный вариант №1", callback_data="examstart:1")],
+        [InlineKeyboardButton(text="▶️ Пробный вариант №2", callback_data="examstart:2")],
+        [InlineKeyboardButton(text="📝 Изложение и сочинение", callback_data="writing")],
+        [InlineKeyboardButton(text="📄 Официальные демоверсии ФИПИ", url="https://fipi.ru/oge/demoversii-specifikacii-kodifikatory")],
+        [InlineKeyboardButton(text="⬅️ В меню", callback_data="home")]]))
+    await call.answer()
+
+exam_sessions = {}
+
+async def show_exam(call, sid):
+    s = exam_sessions[sid]; i = s["index"]; q = s["questions"][i]
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"{j+1}. {v}", callback_data=f"examans:{sid}:{j}") for j, v in enumerate(q["opts"])],
+        [InlineKeyboardButton(text="⏹ Завершить вариант", callback_data=f"examstop:{sid}")]])
+    await call.message.edit_text(f"📝 <b>Пробный вариант №{s['variant']}</b>\nЗадание {i+1} из 11 · №{q['task_no']}\n<i>Ответы будут показаны после завершения.</i>\n\n{q['q']}", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("examstart:"))
+async def exam_start(call: CallbackQuery):
+    variant = int(call.data.split(":")[1]); questions = []
+    for number in range(2, 13):
+        row = db.execute("SELECT question,options_json,correct_option,explanation,source FROM question_bank WHERE task_no=? ORDER BY RANDOM() LIMIT 1", (number,)).fetchone()
+        if not row:
+            await call.answer(f"В банке пока нет вопросов для задания №{number}.", show_alert=True); return
+        questions.append({"task_no":number,"q":row[0],"opts":json.loads(row[1]),"a":row[2],"why":row[3],"source":row[4]})
+    sid = f"{call.from_user.id}_{call.message.message_id}"
+    exam_sessions[sid] = {"uid":call.from_user.id,"variant":variant,"questions":questions,"index":0,"answers":{}}
+    await show_exam(call, sid); await call.answer("Вариант начат")
+
+async def finish_exam(call, sid, stopped=False):
+    s = exam_sessions.pop(sid, None)
+    if not s: return
+    score = 0; details = []
+    for i, q in enumerate(s["questions"]):
+        if i not in s["answers"]: continue
+        choice = s["answers"][i]; good = choice == q["a"]; score += int(good)
+        if not good: remember_mistake(s["uid"], q["task_no"], q)
+        details.append(f"<b>№{q['task_no']} — {'верно' if good else 'ошибка'}</b>\nТвой ответ: {q['opts'][choice]}\nПравильный: {q['opts'][q['a']]}\nРазбор: {q['why']}\n")
+    total = len(s["answers"])
+    db.execute("UPDATE users SET correct=correct+?, wrong=wrong+? WHERE user_id=?", (score,total-score,s["uid"])); db.commit(); mark_activity(s["uid"])
+    await call.message.edit_text(f"🏁 <b>Результат варианта №{s['variant']}</b>\n\nВыполнено: {total}/11\nВерно: {score}\nОшибок: {total-score}\nТочность: {round(score/total*100) if total else 0}%\n\n" + ("Вариант завершён досрочно. " if stopped else "Тестовая часть завершена. ") + "Ошибки сохранены в банке повторения. Изложение и сочинение выполняются отдельно.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔁 Ещё вариант", callback_data="exams")],
+        [InlineKeyboardButton(text="🧠 Банк ошибок", callback_data="mistakes")],
+        [InlineKeyboardButton(text="📝 Изложение и сочинение", callback_data="writing")],
+        [InlineKeyboardButton(text="🏠 В меню", callback_data="home")]]))
+    chunk = "📋 <b>Разбор ответов</b>\n\n"
+    for item in details:
+        if len(chunk) + len(item) > 3500: await call.message.answer(chunk); chunk = ""
+        chunk += item + "\n"
+    if len(chunk) > 30: await call.message.answer(chunk)
+
+@dp.callback_query(F.data.startswith("examans:"))
+async def exam_answer(call: CallbackQuery):
+    _, sid, raw = call.data.split(":"); s = exam_sessions.get(sid)
+    if not s or s["uid"] != call.from_user.id: await call.answer("Вариант уже завершён.", show_alert=True); return
+    i = s["index"]
+    if i in s["answers"]: await call.answer("Ответ уже принят.", show_alert=True); return
+    s["answers"][i] = int(raw); s["index"] += 1
+    if s["index"] == 11: await finish_exam(call, sid)
+    else: await show_exam(call, sid)
+    await call.answer("Ответ принят")
+
+@dp.callback_query(F.data.startswith("examstop:"))
+async def exam_stop(call: CallbackQuery):
+    sid = call.data.split(":",1)[1]; s = exam_sessions.get(sid)
+    if not s or s["uid"] != call.from_user.id: await call.answer("Вариант уже завершён.", show_alert=True); return
+    await finish_exam(call, sid, stopped=True); await call.answer("Вариант завершён")
+
 async def mistakes(call: CallbackQuery):
     rows=db.execute("""SELECT id,task_no,question FROM mistakes
       WHERE user_id=? AND resolved=0 ORDER BY created_at DESC LIMIT 12""",(call.from_user.id,)).fetchall()
