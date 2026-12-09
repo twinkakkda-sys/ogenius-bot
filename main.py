@@ -643,6 +643,7 @@ async def exams(call: CallbackQuery):
         [InlineKeyboardButton(text="▶️ Пробный вариант №2", callback_data="examstart:2")],
         [InlineKeyboardButton(text="📝 Изложение и сочинение", callback_data="writing")],
         [InlineKeyboardButton(text="📄 Официальные демоверсии ФИПИ", url="https://fipi.ru/oge/demoversii-specifikacii-kodifikatory")],
+        [InlineKeyboardButton(text="📚 Открытый банк заданий ФИПИ", url="https://fipi.ru/oge/otkrytyy-bank-zadaniy-oge")],
         [InlineKeyboardButton(text="⬅️ В меню", callback_data="home")]]))
     await call.answer()
 
